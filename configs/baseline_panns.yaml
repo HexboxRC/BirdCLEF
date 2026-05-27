@@ -1,0 +1,82 @@
+experiment_name: baseline_panns
+
+paths:
+  data_root: /kaggle/input/birdclef-2026
+  output_dir: outputs
+  checkpoint_dir: checkpoints
+  folds_csv:
+
+dataset:
+  use_soundscape_labels: true
+
+cv:
+  n_splits: 5
+  strategy: stratified
+  group_col:
+
+audio:
+  sample_rate: 32000
+  duration_seconds: 5.0
+  n_mels: 128
+  n_fft: 2048
+  hop_length: 320
+  win_length: 2048
+  f_min: 20
+  f_max: 16000
+  top_db: 80
+  random_gain_db: 4.0
+  noise_prob: 0.10
+  noise_snr_db_min: 12
+  noise_snr_db_max: 30
+  time_shift_prob: 0.35
+  time_shift_max: 0.10
+  specaug_prob: 0.40
+  freq_mask_param: 12
+  time_mask_param: 32
+
+model:
+  name: panns
+  in_channels: 1
+  channels: [32, 64, 128, 256, 512]
+  dropout: 0.10
+  head_dropout: 0.30
+
+train:
+  seed: 42
+  deterministic: false
+  device: auto
+  epochs: 8
+  batch_size: 32
+  val_batch_size: 64
+  num_workers: 2
+  lr: 0.001
+  weight_decay: 0.0001
+  scheduler: cosine
+  loss: bce
+  class_weights: true
+  max_pos_weight: 20
+  oversample_rare: false
+  oversample_power: 0.5
+  mixup_alpha: 0.2
+  amp: true
+  grad_clip: 1.0
+  max_train_samples:
+
+infer:
+  device: auto
+  checkpoint_paths: []
+  output_path: submission.csv
+  window_seconds: 5.0
+  hop_seconds: 5.0
+  segment_seconds: 5.0
+  batch_size: 64
+  num_workers: 0
+  aggregation: mean
+
+ensemble:
+  method: logit
+  weights:
+
+postprocess:
+  smoothing_kernel: 1
+
