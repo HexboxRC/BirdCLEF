@@ -6,5 +6,6 @@ PyYAML>=6.0
 tqdm>=4.64
 torch>=2.0
 torchaudio>=2.0
+torchcodec>=0.13
 timm>=0.9
 kaggle>=1.6

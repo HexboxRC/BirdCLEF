@@ -38,7 +38,14 @@ def main() -> None:
             "-p",
             str(out),
         ]
-        subprocess.run(cmd, check=True)
+        try:
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError as exc:
+            raise SystemExit(
+                "Kaggle download failed. If the message above asks for credentials, run:\n"
+                f"  {sys.executable} -m kaggle auth login\n\n"
+                "Then rerun this script."
+            ) from exc
     with zipfile.ZipFile(zip_path) as zf:
         zf.extractall(out)
     print(f"Data ready under {out}")

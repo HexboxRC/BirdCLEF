@@ -1,0 +1,105 @@
+experiment_name: convnextv2_tiny
+
+paths:
+  data_root: /kaggle/input/birdclef-2026
+  output_dir: outputs
+  checkpoint_dir: checkpoints
+  folds_csv:
+  # Directory of background noise files (ogg/wav). Point to train_soundscapes for
+  # domain-matched noise. Leave empty to skip background noise augmentation.
+  noise_dir:
+
+dataset:
+  use_soundscape_labels: true
+
+cv:
+  n_splits: 5
+  strategy: stratified
+  group_col:
+
+audio:
+  sample_rate: 32000
+  # 5s clips → spectrogram shape [1, 128, 500]; ConvNeXtV2 global-avg-pool handles natively
+  duration_seconds: 5.0
+  n_mels: 128
+  n_fft: 1024
+  hop_length: 320
+  win_length: 1024
+  f_min: 20
+  f_max: 16000
+  top_db: 80
+  # downweight secondary labels — primary species gets 1.0, others get 0.3
+  secondary_label_weight: 0.3
+  random_gain_db: 6.0
+  noise_prob: 0.15          # Gaussian noise (fallback when no noise_dir)
+  noise_snr_db_min: 10
+  noise_snr_db_max: 30
+  bg_noise_prob: 0.50       # background noise mix from real soundscapes
+  bg_noise_snr_db_min: 6    # 6 dB: fairly loud background
+  bg_noise_snr_db_max: 24   # 24 dB: quiet background
+  time_shift_prob: 0.60
+  time_shift_max: 0.20
+  pitch_shift_prob: 0.30
+  pitch_shift_max_steps: 2.0
+  specaug_prob: 0.75
+  freq_mask_param: 16
+  time_mask_param: 48
+
+model:
+  name: ast
+  # convnextv2_tiny: FCMAE self-supervised + ImageNet-22k fine-tuned, 28M params
+  # MUCH better pretraining than plain ImageNet-1k EfficientNet.
+  # ~30 min Kaggle CPU inference (fits in 90 min with headroom for TTA).
+  #
+  # To use EfficientAT (AudioSet pretrained, best for audio):
+  #   name: efficientat
+  #   efficientat_model: mn10_as   (requires: pip install git+https://github.com/fschmid56/EfficientAT)
+  timm_model: convnextv2_tiny.fcmae_ft_in22k_in1k
+  pretrained: true
+  in_channels: 1
+  repeat_channels: true   # replicate mono mel → 3ch for full pretrained weight transfer
+  image_size:             # null → no resize; global-avg-pool handles native spectrogram shape
+  dropout: 0.3
+
+train:
+  seed: 2026
+  deterministic: false
+  device: auto
+  epochs: 30
+  batch_size: 32
+  val_batch_size: 64
+  num_workers: 4
+  lr: 0.0003
+  weight_decay: 0.0001
+  scheduler: cosine
+  warmup_epochs: 3
+  loss: focal
+  focal_gamma: 2.0
+  class_weights: true
+  max_pos_weight: 30
+  oversample_rare: true
+  oversample_power: 0.4
+  mixup_alpha: 0.4
+  cutmix_alpha: 0.4
+  amp: true
+  grad_clip: 1.0
+  max_train_samples:
+
+infer:
+  device: auto
+  checkpoint_paths: []
+  output_path: submission.csv
+  window_seconds: 5.0
+  hop_seconds: 2.5
+  segment_seconds: 5.0
+  batch_size: 32
+  num_workers: 0
+  aggregation: mean_max
+  tta: true
+
+ensemble:
+  method: logit
+  weights:
+
+postprocess:
+  smoothing_kernel: 3

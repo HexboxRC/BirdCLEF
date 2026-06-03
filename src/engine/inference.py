@@ -73,7 +73,7 @@ def make_windows(
 
 
 @torch.no_grad()
-def predict_windows(
+def _predict_windows_inner(
     bundle: ModelBundle,
     windows: torch.Tensor,
     batch_size: int = 64,
@@ -87,6 +87,22 @@ def predict_windows(
         logits = bundle.model(x)
         preds.append(torch.sigmoid(logits).detach().cpu().numpy())
     return np.concatenate(preds, axis=0)
+
+
+@torch.no_grad()
+def predict_windows(
+    bundle: ModelBundle,
+    windows: torch.Tensor,
+    batch_size: int = 64,
+    num_workers: int = 0,
+    tta: bool = False,
+) -> np.ndarray:
+    preds = _predict_windows_inner(bundle, windows, batch_size, num_workers)
+    if tta:
+        # Time-flip TTA: reversing the time axis is a free, label-preserving augmentation
+        preds_flip = _predict_windows_inner(bundle, windows.flip(-1), batch_size, num_workers)
+        preds = (preds + preds_flip) * 0.5
+    return preds
 
 
 def aggregate_to_segments(
@@ -132,6 +148,7 @@ def infer_soundscape(
         windows,
         batch_size=int(get_cfg(cfg, "infer.batch_size", 64)),
         num_workers=int(get_cfg(cfg, "infer.num_workers", 0)),
+        tta=bool(get_cfg(cfg, "infer.tta", False)),
     )
     if segment_ends is None:
         clip_seconds = waveform.numel() / sample_rate

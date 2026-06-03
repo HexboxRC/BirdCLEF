@@ -61,6 +61,26 @@ def _mixup(x: torch.Tensor, y: torch.Tensor, alpha: float) -> tuple[torch.Tensor
     return x * lam + x[perm] * (1 - lam), y * lam + y[perm] * (1 - lam)
 
 
+def _cutmix(x: torch.Tensor, y: torch.Tensor, alpha: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """CutMix: paste a random spectrogram crop from a shuffled sample, mix labels by area."""
+    if alpha <= 0 or x.size(0) < 2:
+        return x, y
+    lam = np.random.beta(alpha, alpha)
+    _, _, H, W = x.shape
+    cut_ratio = (1.0 - lam) ** 0.5
+    cut_h = max(1, int(H * cut_ratio))
+    cut_w = max(1, int(W * cut_ratio))
+    cy = np.random.randint(0, H)
+    cx = np.random.randint(0, W)
+    y1, y2 = max(0, cy - cut_h // 2), min(H, cy - cut_h // 2 + cut_h)
+    x1, x2 = max(0, cx - cut_w // 2), min(W, cx - cut_w // 2 + cut_w)
+    perm = torch.randperm(x.size(0), device=x.device)
+    out = x.clone()
+    out[:, :, y1:y2, x1:x2] = x[perm, :, y1:y2, x1:x2]
+    lam = 1.0 - float((y2 - y1) * (x2 - x1)) / float(H * W)
+    return out, y * lam + y[perm] * (1 - lam)
+
+
 def _targets_for_df(df: pd.DataFrame, labels: list[str]) -> np.ndarray:
     label_to_idx = {label: idx for idx, label in enumerate(labels)}
     return np.stack([labels_to_multihot(labs, label_to_idx) for labs in df["labels"]])
@@ -83,6 +103,9 @@ def _build_loss(cfg: dict, train_df: pd.DataFrame, labels: list[str], device: to
 def _build_scheduler(cfg: dict, optimizer: torch.optim.Optimizer, steps_per_epoch: int):
     scheduler_name = str(get_cfg(cfg, "train.scheduler", "cosine")).lower()
     epochs = int(get_cfg(cfg, "train.epochs", 10))
+    warmup_epochs = int(get_cfg(cfg, "train.warmup_epochs", 0))
+    total_steps = max(1, epochs * max(1, steps_per_epoch))
+    warmup_steps = max(0, warmup_epochs * max(1, steps_per_epoch))
     if scheduler_name == "onecycle":
         return torch.optim.lr_scheduler.OneCycleLR(
             optimizer,
@@ -91,9 +114,17 @@ def _build_scheduler(cfg: dict, optimizer: torch.optim.Optimizer, steps_per_epoc
             steps_per_epoch=max(1, steps_per_epoch),
         )
     if scheduler_name == "cosine":
-        return torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=max(1, epochs * max(1, steps_per_epoch))
+        cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=max(1, total_steps - warmup_steps)
         )
+        if warmup_steps > 0:
+            warmup = torch.optim.lr_scheduler.LinearLR(
+                optimizer, start_factor=0.01, end_factor=1.0, total_iters=warmup_steps
+            )
+            return torch.optim.lr_scheduler.SequentialLR(
+                optimizer, schedulers=[warmup, cosine], milestones=[warmup_steps]
+            )
+        return cosine
     return None
 
 
@@ -116,10 +147,20 @@ def train_one_fold(cfg: dict, fold: int) -> dict[str, Any]:
         )
 
     max_train = get_cfg(cfg, "train.max_train_samples")
+    max_val = get_cfg(cfg, "train.max_val_samples")
     train_df = df[df["fold"] != fold].reset_index(drop=True)
     val_df = df[df["fold"] == fold].reset_index(drop=True)
+
+    pseudo_path = get_cfg(cfg, "paths.pseudo_labels")
+    if pseudo_path and Path(pseudo_path).exists():
+        pseudo_df = pd.read_parquet(pseudo_path)
+        pseudo_df["fold"] = -1  # never used for validation
+        train_df = pd.concat([train_df, pseudo_df], ignore_index=True, sort=False)
+        print(f"[pseudolabel] Appended {len(pseudo_df)} pseudo-labeled rows to training set.")
     if max_train:
         train_df = train_df.sample(min(len(train_df), int(max_train)), random_state=int(get_cfg(cfg, "train.seed", 42)))
+    if max_val:
+        val_df = val_df.sample(min(len(val_df), int(max_val)), random_state=int(get_cfg(cfg, "train.seed", 42)))
     if len(train_df) == 0 or len(val_df) == 0:
         raise ValueError(f"Fold {fold} has train={len(train_df)} val={len(val_df)} rows")
 
@@ -162,6 +203,7 @@ def train_one_fold(cfg: dict, fold: int) -> dict[str, Any]:
     amp = bool(get_cfg(cfg, "train.amp", True)) and device.type == "cuda"
     scaler = torch.cuda.amp.GradScaler(enabled=amp)
     mixup_alpha = float(get_cfg(cfg, "train.mixup_alpha", 0.0))
+    cutmix_alpha = float(get_cfg(cfg, "train.cutmix_alpha", 0.0))
     grad_clip = float(get_cfg(cfg, "train.grad_clip", 0.0))
 
     out_dir = ensure_dir(Path(get_cfg(cfg, "paths.output_dir", "outputs")) / str(get_cfg(cfg, "experiment_name", "exp")))
@@ -180,7 +222,16 @@ def train_one_fold(cfg: dict, fold: int) -> dict[str, Any]:
         for batch in pbar:
             x = batch["x"].to(device, non_blocking=True)
             y = batch["y"].to(device, non_blocking=True)
-            x, y = _mixup(x, y, mixup_alpha)
+            # Apply exactly one of mixup / cutmix per batch (randomly chosen when both enabled)
+            if mixup_alpha > 0 and cutmix_alpha > 0:
+                if np.random.rand() < 0.5:
+                    x, y = _mixup(x, y, mixup_alpha)
+                else:
+                    x, y = _cutmix(x, y, cutmix_alpha)
+            elif cutmix_alpha > 0:
+                x, y = _cutmix(x, y, cutmix_alpha)
+            else:
+                x, y = _mixup(x, y, mixup_alpha)
             optimizer.zero_grad(set_to_none=True)
             with torch.cuda.amp.autocast(enabled=amp):
                 logits = model(x)
@@ -196,7 +247,9 @@ def train_one_fold(cfg: dict, fold: int) -> dict[str, Any]:
             train_losses.append(float(loss.detach().cpu()))
             pbar.set_postfix(loss=np.mean(train_losses[-20:]))
 
-        val_loss, auc, map_score = evaluate(model, val_loader, criterion, device, amp)
+        val_loss, auc, map_score, y_true, y_score = evaluate(
+            model, val_loader, criterion, device, amp, return_arrays=True
+        )
         row = {
             "fold": fold,
             "epoch": epoch + 1,
@@ -224,6 +277,8 @@ def train_one_fold(cfg: dict, fold: int) -> dict[str, Any]:
                 },
                 best_path,
             )
+            # Save OOF predictions for calibration fitting
+            np.savez(ckpt_dir / f"oof_fold_{fold}.npz", preds=y_score, targets=y_true)
 
     return {"fold": fold, "best_metric": best_metric, "checkpoint": str(best_path)}
 
@@ -235,7 +290,8 @@ def evaluate(
     criterion: nn.Module,
     device: torch.device,
     amp: bool,
-) -> tuple[float, float, float]:
+    return_arrays: bool = False,
+) -> tuple[float, float, float] | tuple[float, float, float, np.ndarray, np.ndarray]:
     model.eval()
     losses = []
     preds = []
@@ -251,5 +307,7 @@ def evaluate(
         targets.append(y.detach().cpu().numpy())
     y_true = np.concatenate(targets, axis=0)
     y_score = np.concatenate(preds, axis=0)
-    return float(np.mean(losses)), macro_roc_auc(y_true, y_score), mean_average_precision(y_true, y_score)
-
+    metrics = float(np.mean(losses)), macro_roc_auc(y_true, y_score), mean_average_precision(y_true, y_score)
+    if return_arrays:
+        return *metrics, y_true, y_score
+    return metrics

@@ -1,0 +1,99 @@
+experiment_name: cnn14_panns
+
+paths:
+  data_root: /kaggle/input/birdclef-2026
+  output_dir: outputs
+  checkpoint_dir: checkpoints
+  folds_csv:
+  noise_dir:
+  # After pseudo-labeling, set this to outputs/pseudo_labels.parquet
+  pseudo_labels:
+
+dataset:
+  use_soundscape_labels: true
+
+cv:
+  n_splits: 5
+  strategy: stratified
+  group_col:
+
+audio:
+  sample_rate: 32000
+  duration_seconds: 10.0    # CNN14 benefits from longer context
+  n_mels: 128
+  n_fft: 1024
+  hop_length: 320
+  win_length: 1024
+  f_min: 20
+  f_max: 16000
+  top_db: 80
+  secondary_label_weight: 0.3
+  random_gain_db: 6.0
+  noise_prob: 0.10
+  noise_snr_db_min: 12
+  noise_snr_db_max: 30
+  bg_noise_prob: 0.50
+  bg_noise_snr_db_min: 6
+  bg_noise_snr_db_max: 24
+  time_shift_prob: 0.60
+  time_shift_max: 0.20
+  pitch_shift_prob: 0.20
+  pitch_shift_max_steps: 2.0
+  specaug_prob: 0.70
+  freq_mask_param: 20
+  time_mask_param: 64
+
+model:
+  name: cnn14
+  head_dropout: 0.3
+  # Download from https://zenodo.org/record/3987831
+  #   → Cnn14_mAP=0.431.pth  (32 kHz, matches sample_rate above)
+  # Place the .pth anywhere and set this path. Leave blank to train from scratch.
+  panns_ckpt:
+
+train:
+  seed: 2026
+  deterministic: false
+  device: auto
+  epochs: 30
+  batch_size: 24
+  val_batch_size: 48
+  num_workers: 4
+  lr: 0.0005
+  weight_decay: 0.0001
+  scheduler: cosine
+  warmup_epochs: 3
+  loss: focal
+  focal_gamma: 2.0
+  class_weights: true
+  max_pos_weight: 30
+  oversample_rare: true
+  oversample_power: 0.4
+  mixup_alpha: 0.4
+  cutmix_alpha: 0.4
+  amp: true
+  grad_clip: 1.0
+  max_train_samples:
+
+infer:
+  device: auto
+  checkpoint_paths: []
+  output_path: submission.csv
+  window_seconds: 10.0
+  hop_seconds: 2.5
+  segment_seconds: 5.0
+  batch_size: 32
+  num_workers: 0
+  aggregation: mean_max
+  tta: true
+
+ensemble:
+  method: logit
+  weights:
+
+postprocess:
+  smoothing_kernel: 3
+  # Set to checkpoints/cnn14_panns/calibration.pkl after running pseudolabel.py --fit-calibration
+  calibration_path:
+  # 0.05–0.1 nudges rare species toward training frequency; 0 = disabled
+  prior_alpha: 0.05

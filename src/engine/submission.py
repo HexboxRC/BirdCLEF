@@ -6,9 +6,10 @@ import numpy as np
 import pandas as pd
 
 from src.config import get_cfg
+from src.engine.calibration import apply_calibration, load_calibration
 from src.engine.ensemble import ensemble_predictions
 from src.engine.inference import infer_soundscape, load_model_bundle, sample_row_segments
-from src.engine.postprocess import temporal_smooth
+from src.engine.postprocess import blend_with_priors, compute_species_priors, temporal_smooth
 from src.utils import ensure_dir, get_device
 
 
@@ -64,6 +65,22 @@ def create_submission(cfg: dict, checkpoint_paths: list[str] | None = None, outp
     for i, row_id in enumerate(out["row_id"].astype(str)):
         if row_id in pred_by_row:
             values[i] = pred_by_row[row_id]
+
+    # Optional: isotonic calibration from OOF predictions
+    cal_path = get_cfg(cfg, "postprocess.calibration_path")
+    if cal_path and Path(cal_path).exists():
+        calibrators = load_calibration(cal_path)
+        values = apply_calibration(values, calibrators)
+        print(f"Applied OOF calibration from {cal_path}")
+
+    # Optional: species prior blending (nudge toward training frequency)
+    prior_alpha = float(get_cfg(cfg, "postprocess.prior_alpha", 0.0))
+    if prior_alpha > 0:
+        data_root = Path(get_cfg(cfg, "paths.data_root", "/kaggle/input/birdclef-2026"))
+        priors = compute_species_priors(data_root, class_cols)
+        values = blend_with_priors(values, priors, alpha=prior_alpha)
+        print(f"Blended species priors (alpha={prior_alpha})")
+
     out[class_cols] = values
     output_path = Path(output_path or get_cfg(cfg, "infer.output_path", "submission.csv"))
     ensure_dir(output_path.parent)

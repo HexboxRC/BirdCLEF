@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 
@@ -33,4 +35,38 @@ def blend_with_priors(preds: np.ndarray, priors: np.ndarray | None, alpha: float
         return preds
     priors = np.asarray(priors, dtype=np.float32).reshape(1, -1)
     return (1 - alpha) * preds + alpha * priors
+
+
+def compute_species_priors(data_root: str | Path, class_cols: list[str]) -> np.ndarray:
+    """Estimate per-class prior probability from training-data label frequency.
+
+    Used to nudge model predictions toward the base rate of each species.
+    A small alpha (0.05–0.1) can improve calibration for very rare classes.
+    """
+    import pandas as pd
+    from src.data.metadata import parse_label_list
+
+    data_root = Path(data_root)
+    train_csv = data_root / "train.csv"
+    if not train_csv.exists():
+        train_csv = data_root / "train_metadata.csv"
+
+    label_to_idx = {label: i for i, label in enumerate(class_cols)}
+    counts = np.zeros(len(class_cols), dtype=np.float64)
+
+    df = pd.read_csv(train_csv)
+    for _, row in df.iterrows():
+        primary = str(row.get("primary_label", ""))
+        idx = label_to_idx.get(primary)
+        if idx is not None:
+            counts[idx] += 1.0
+        for sec in parse_label_list(row.get("secondary_labels", [])):
+            idx = label_to_idx.get(sec)
+            if idx is not None:
+                counts[idx] += 0.5  # weight secondaries lower
+
+    total = counts.sum()
+    if total == 0:
+        return np.ones(len(class_cols), dtype=np.float32) / len(class_cols)
+    return (counts / total).astype(np.float32)
 

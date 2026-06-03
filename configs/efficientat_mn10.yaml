@@ -1,0 +1,93 @@
+experiment_name: efficientat_mn10
+
+paths:
+  data_root: /kaggle/input/birdclef-2026
+  output_dir: outputs
+  checkpoint_dir: checkpoints
+  folds_csv:
+  # Set to train_soundscapes dir for domain-matched background noise
+  noise_dir:
+
+dataset:
+  use_soundscape_labels: true
+
+cv:
+  n_splits: 5
+  strategy: stratified
+  group_col:
+
+audio:
+  sample_rate: 32000
+  duration_seconds: 5.0
+  n_mels: 128
+  n_fft: 1024
+  hop_length: 320
+  win_length: 1024
+  f_min: 20
+  f_max: 16000
+  top_db: 80
+  secondary_label_weight: 0.3
+  random_gain_db: 6.0
+  noise_prob: 0.10
+  noise_snr_db_min: 12
+  noise_snr_db_max: 30
+  bg_noise_prob: 0.50
+  bg_noise_snr_db_min: 6
+  bg_noise_snr_db_max: 24
+  time_shift_prob: 0.60
+  time_shift_max: 0.20
+  pitch_shift_prob: 0.20
+  pitch_shift_max_steps: 2.0
+  specaug_prob: 0.70
+  freq_mask_param: 16
+  time_mask_param: 48
+
+model:
+  name: efficientat
+  # mn10_as: ~10M params, AudioSet pretrained — fastest, recommended for Kaggle CPU
+  # mn20_as: ~20M params, AudioSet pretrained — stronger but ~2x slower
+  efficientat_model: mn10_as
+  head_dropout: 0.3
+
+train:
+  seed: 2026
+  deterministic: false
+  device: auto
+  epochs: 30
+  batch_size: 32
+  val_batch_size: 64
+  num_workers: 4
+  lr: 0.0002
+  weight_decay: 0.00005
+  scheduler: cosine
+  warmup_epochs: 3
+  loss: focal
+  focal_gamma: 2.0
+  class_weights: true
+  max_pos_weight: 30
+  oversample_rare: true
+  oversample_power: 0.4
+  mixup_alpha: 0.4
+  cutmix_alpha: 0.4
+  amp: true
+  grad_clip: 1.0
+  max_train_samples:
+
+infer:
+  device: auto
+  checkpoint_paths: []
+  output_path: submission.csv
+  window_seconds: 5.0
+  hop_seconds: 2.5
+  segment_seconds: 5.0
+  batch_size: 32
+  num_workers: 0
+  aggregation: mean_max
+  tta: true
+
+ensemble:
+  method: logit
+  weights:
+
+postprocess:
+  smoothing_kernel: 3

@@ -26,7 +26,11 @@ def seed_everything(seed: int, deterministic: bool = False) -> None:
 
 def get_device(preferred: str = "auto") -> torch.device:
     if preferred == "auto":
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
     return torch.device(preferred)
 
 
@@ -43,4 +47,3 @@ def write_jsonl(path: str | Path, row: dict[str, Any]) -> None:
     payload.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(payload, default=str) + "\n")
-
