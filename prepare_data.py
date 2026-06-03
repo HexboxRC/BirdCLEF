@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -20,10 +22,23 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     zip_path = out / f"{args.competition}.zip"
     if args.force or not zip_path.exists():
-        subprocess.run(
-            ["kaggle", "competitions", "download", "-c", args.competition, "-p", str(out)],
-            check=True,
-        )
+        if importlib.util.find_spec("kaggle") is None:
+            raise SystemExit(
+                "Kaggle CLI is not available in this Python environment. "
+                f"Install it with:\n  {sys.executable} -m pip install kaggle"
+            )
+        cmd = [
+            sys.executable,
+            "-m",
+            "kaggle",
+            "competitions",
+            "download",
+            "-c",
+            args.competition,
+            "-p",
+            str(out),
+        ]
+        subprocess.run(cmd, check=True)
     with zipfile.ZipFile(zip_path) as zf:
         zf.extractall(out)
     print(f"Data ready under {out}")
@@ -31,4 +46,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
